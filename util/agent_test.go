@@ -2,6 +2,7 @@ package util
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/aliyun/aliyun-cli/v3/sysconfig"
@@ -228,4 +229,113 @@ func TestMergeAgentSegmentIntoPluginEnvs_RuntimeEnvWinsOverParent(t *testing.T) 
 	MergeAgentSegmentIntoPluginEnvs(envs)
 	assert.Equal(t, "from-runtime Agent/cursor", envs[sysconfig.EnvUserAgent],
 		"envs 中已有值时优先使用 envs 中的值")
+}
+
+func countToken(value, token string) int {
+	count := 0
+	for _, field := range strings.Fields(value) {
+		if field == token {
+			count++
+		}
+	}
+	return count
+}
+
+func unsetEnvUserAgent(t *testing.T) {
+	t.Helper()
+	saved, ok := os.LookupEnv(sysconfig.EnvUserAgent)
+	_ = os.Unsetenv(sysconfig.EnvUserAgent)
+	t.Cleanup(func() {
+		if ok {
+			_ = os.Setenv(sysconfig.EnvUserAgent, saved)
+		} else {
+			_ = os.Unsetenv(sysconfig.EnvUserAgent)
+		}
+	})
+}
+
+func TestMergeAgentSegmentIntoPluginEnvs_IdempotentAcrossCalls(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	unsetEnvUserAgent(t)
+	t.Setenv("CURSOR_AGENT", "1")
+	envs := map[string]string{"OTHER": "keep"}
+	MergeAgentSegmentIntoPluginEnvs(envs)
+	MergeAgentSegmentIntoPluginEnvs(envs)
+	assert.Equal(t, "Agent/cursor", envs[sysconfig.EnvUserAgent])
+	assert.Equal(t, 1, countToken(envs[sysconfig.EnvUserAgent], "Agent/cursor"),
+		"连续调用两次后当前 Agent token 只能出现一次")
+	assert.Equal(t, "keep", envs["OTHER"], "其他字段必须保留")
+}
+
+func TestMergeAgentSegmentIntoPluginEnvs_ExistingTokenPreserved(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	unsetEnvUserAgent(t)
+	t.Setenv("CURSOR_AGENT", "1")
+	envs := map[string]string{
+		sysconfig.EnvUserAgent: "skill/foo Agent/cursor",
+		"OTHER":                "keep",
+	}
+	MergeAgentSegmentIntoPluginEnvs(envs)
+	assert.Equal(t, "skill/foo Agent/cursor", envs[sysconfig.EnvUserAgent])
+	assert.Equal(t, 1, countToken(envs[sysconfig.EnvUserAgent], "Agent/cursor"))
+	assert.Equal(t, "keep", envs["OTHER"])
+}
+
+func TestMergeAgentSegmentIntoPluginEnvs_ParentExistingTokenNotDuplicated(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	t.Setenv("CURSOR_AGENT", "1")
+	t.Setenv(sysconfig.EnvUserAgent, "skill/foo Agent/cursor")
+	envs := map[string]string{}
+	MergeAgentSegmentIntoPluginEnvs(envs)
+	assert.Equal(t, "skill/foo Agent/cursor", envs[sysconfig.EnvUserAgent],
+		"父环境已含当前 Agent token 时不得重复追加，且保留其他字段")
+	assert.Equal(t, 1, countToken(envs[sysconfig.EnvUserAgent], "Agent/cursor"))
+}
+
+func TestMergeAgentSegmentIntoPluginEnvs_TokenBoundary(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	unsetEnvUserAgent(t)
+	t.Setenv("CURSOR_AGENT", "1")
+	envs := map[string]string{
+		sysconfig.EnvUserAgent: "Agent/cursor-extra",
+	}
+	MergeAgentSegmentIntoPluginEnvs(envs)
+	assert.Equal(t, "Agent/cursor-extra Agent/cursor", envs[sysconfig.EnvUserAgent],
+		"必须按完整 token 比较，Agent/cursor-extra 不能被当作 Agent/cursor")
+}
+
+func TestMergeAgentSegmentIntoPluginEnvs_OtherAgentTokenAppended(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	unsetEnvUserAgent(t)
+	t.Setenv("CURSOR_AGENT", "1")
+	envs := map[string]string{
+		sysconfig.EnvUserAgent: "Agent/claude-code",
+	}
+	MergeAgentSegmentIntoPluginEnvs(envs)
+	assert.Equal(t, "Agent/claude-code Agent/cursor", envs[sysconfig.EnvUserAgent],
+		"其他 Agent token 必须保留，缺失当前 token 时仍追加")
+}
+
+func TestMergeAgentSegmentIntoPluginEnvs_WhitespaceValue(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	unsetEnvUserAgent(t)
+	t.Setenv("CURSOR_AGENT", "1")
+	envs := map[string]string{
+		sysconfig.EnvUserAgent: "   ",
+	}
+	MergeAgentSegmentIntoPluginEnvs(envs)
+	assert.Equal(t, "Agent/cursor", envs[sysconfig.EnvUserAgent],
+		"空白 env 值应按无有效值处理")
+}
+
+func TestMergeAgentSegmentIntoPluginEnvs_TokenWithSurroundingWhitespace(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	unsetEnvUserAgent(t)
+	t.Setenv("CURSOR_AGENT", "1")
+	envs := map[string]string{
+		sysconfig.EnvUserAgent: "\t skill/foo\tAgent/cursor  ",
+	}
+	MergeAgentSegmentIntoPluginEnvs(envs)
+	assert.Equal(t, "skill/foo\tAgent/cursor", envs[sysconfig.EnvUserAgent])
+	assert.Equal(t, 1, countToken(envs[sysconfig.EnvUserAgent], "Agent/cursor"))
 }

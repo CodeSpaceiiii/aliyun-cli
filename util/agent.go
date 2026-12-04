@@ -87,5 +87,12 @@ func MergeAgentSegmentIntoPluginEnvs(envs map[string]string) {
 		envs[sysconfig.EnvUserAgent] = seg
 		return
 	}
+	for _, token := range strings.Fields(base) {
+		if token == seg {
+			// 已包含当前 Agent 的完整 token：保持原值，确保重复调用幂等。
+			envs[sysconfig.EnvUserAgent] = base
+			return
+		}
+	}
 	envs[sysconfig.EnvUserAgent] = base + " " + seg
 }
